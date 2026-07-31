@@ -1,6 +1,6 @@
 # PDF Chat
 
-<img src="https://i.ibb.co/LhnqXLtt/16-1x-shots-so.png" alt="16-1x-shots-so" border="0" />
+<img src="https://i.ibb.co/LhnqXLtt/16-1x-shots-so.png" alt="16-1x-shots-so" border="0" width="100%" />
 
 PDF Chat is a simple web app that lets you upload one PDF and ask questions about it in plain English. It reads the PDF, breaks the text into searchable pieces, stores those pieces locally, and uses Mistral AI to answer from the uploaded document only.
 
