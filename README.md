@@ -2,7 +2,7 @@
 
 <img src="https://i.ibb.co/LhnqXLtt/16-1x-shots-so.png" alt="16-1x-shots-so" border="0" />
 
-PDF Chat is a simple web app that lets you upload one PDF and ask questions about it in plain English. It reads the PDF, breaks the text into searchable pieces, stores those pieces locally, and uses Mistral AI to answer from the uploaded document only.
+PDF Chat is a simple web app that lets you upload one PDF and ask questions about it in plain English. It reads the PDF, breaks the text into searchable pieces, stores those pieces locally, and uses Google Gemini to answer from the uploaded document only.
 
 The goal is straightforward: instead of scrolling through a long PDF, you can ask questions like:
 
@@ -20,7 +20,7 @@ If the answer is not in the PDF, the assistant is designed to say that the infor
 - Split the text into smaller chunks for better search.
 - Store those chunks in a local Chroma vector database.
 - Retrieve the most relevant chunks when you ask a question.
-- Send the retrieved context to Mistral AI.
+- Send the retrieved context to Google Gemini.
 - Show the answer in a clean chat interface.
 - Replace the current PDF whenever a new one is uploaded.
 
@@ -62,7 +62,7 @@ PyPDFLoader extracts text
 LangChain splits the text into chunks
         |
         v
-Mistral embeddings turn chunks into searchable vectors
+Google Gemini embeddings turn chunks into searchable vectors
         |
         v
 Chroma stores the vectors on disk
@@ -74,7 +74,7 @@ User asks a question
 The backend retrieves the most relevant chunks
         |
         v
-Mistral generates an answer using only those chunks
+Gemini generates an answer using only those chunks
 ```
 
 ## Requirements
@@ -83,9 +83,9 @@ Install these before running the project:
 
 - Python 3.14 or newer
 - Node.js and npm
-- A Mistral API key
+- A Google Gemini API key
 
-You can create a Mistral API key from the Mistral console.
+You can create a Google API key from Google AI Studio.
 
 ## Local Setup
 
@@ -132,10 +132,10 @@ On Windows PowerShell, use this if `cp` is not available:
 Copy-Item .env.example .env
 ```
 
-Open `backend/.env` and set your Mistral key:
+Open `backend/.env` and set your Google Gemini key:
 
 ```env
-MISTRAL_API_KEY=your-real-mistral-api-key
+GOOGLE_API_KEY=your-real-google-api-key
 ```
 
 Run the backend:
@@ -174,7 +174,7 @@ Open that URL in your browser, upload a PDF, and start asking questions.
 
 | Variable          | Required            | Purpose                                                            |
 | ----------------- | ------------------- | ------------------------------------------------------------------ |
-| `MISTRAL_API_KEY` | Yes                 | Lets the backend call Mistral for embeddings and chat answers.     |
+| `GOOGLE_API_KEY`  | Yes                 | Lets the backend call Google Gemini for embeddings and chat answers. |
 | `CORS_ORIGINS`    | Only for deployment | Comma-separated list of frontend URLs allowed to call the backend. |
 
 Local development already allows:
@@ -293,7 +293,7 @@ Use these settings:
 | ----------------------- | ------------------------------------------------- |
 | Build command           | `pip install -r requirements.txt`                 |
 | Start command           | `fastapi run main.py --host 0.0.0.0 --port $PORT` |
-| Required env var        | `MISTRAL_API_KEY`                                 |
+| Required env var        | `GOOGLE_API_KEY`                                  |
 | Production CORS env var | `CORS_ORIGINS=https://your-frontend-url`          |
 
 If this is a monorepo deployment, set the backend service root to:
@@ -310,8 +310,8 @@ Use a host with persistent disk storage if you want uploaded documents and `chro
 
 - FastAPI for the HTTP API
 - LangChain for document loading, splitting, retrieval, and prompt orchestration
-- Mistral embeddings with `mistral-embed`
-- Mistral chat model with `mistral-small-2506`
+- Google Gemini embeddings with `gemini-embedding-2-preview`
+- Google Gemini chat model with `gemini-2.5-flash`
 - Chroma for local vector storage
 - PyPDFLoader and pypdf for PDF text extraction
 
@@ -372,8 +372,8 @@ Check that:
 
 - The file is a real PDF.
 - The PDF contains extractable text.
-- The backend terminal does not show a Mistral API key error.
-- `MISTRAL_API_KEY` is set in `backend/.env`.
+- The backend terminal does not show a Google API key error.
+- `GOOGLE_API_KEY` is set in `backend/.env`.
 
 Scanned image-only PDFs may not work unless OCR is added.
 

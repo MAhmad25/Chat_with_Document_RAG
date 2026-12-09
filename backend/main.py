@@ -13,7 +13,10 @@ from fastapi.middleware.cors import CORSMiddleware
 from langchain_chroma import Chroma
 from langchain_community.document_loaders import PyPDFLoader
 from langchain_core.prompts import ChatPromptTemplate
-from langchain_mistralai import ChatMistralAI, MistralAIEmbeddings
+from langchain_google_genai import (
+    ChatGoogleGenerativeAI,
+    GoogleGenerativeAIEmbeddings,
+)
 from langchain_text_splitters import RecursiveCharacterTextSplitter
 from pydantic import BaseModel
 
@@ -37,9 +40,28 @@ if _extra_origins:
     FRONTEND_ORIGINS.extend(o.strip()
                             for o in _extra_origins.split(",") if o.strip())
 
+# --- Google Gemini config ---
+# Accept either of the names Google's SDKs use for the same key.
+GOOGLE_API_KEY = os.environ.get("GOOGLE_API_KEY") or os.environ.get(
+    "GEMINI_API_KEY")
+if not GOOGLE_API_KEY:
+    raise RuntimeError(
+        "GOOGLE_API_KEY is not set. Add GOOGLE_API_KEY=your-key to backend/.env")
+
+CHAT_MODEL = os.environ.get("GOOGLE_CHAT_MODEL", "gemini-2.5-flash")
+EMBEDDING_MODEL = os.environ.get(
+    "GOOGLE_EMBEDDING_MODEL", "gemini-embedding-2-preview")
+
 # --- Models loaded once ---
-embedding_model = MistralAIEmbeddings(model="mistral-embed")
-llm = ChatMistralAI(model_name="mistral-small-2506")
+embedding_model = GoogleGenerativeAIEmbeddings(
+    model=EMBEDDING_MODEL,
+    api_key=GOOGLE_API_KEY,
+)
+llm = ChatGoogleGenerativeAI(
+    model=CHAT_MODEL,
+    api_key=GOOGLE_API_KEY,
+    temperature=0.2,
+)
 
 prompt = ChatPromptTemplate.from_messages(
     [
@@ -107,13 +129,20 @@ class DocumentState:
         META_PATH.unlink(missing_ok=True)
 
     def save_meta(self):
-        META_PATH.write_text(json.dumps({"filename": self.filename}))
+        META_PATH.write_text(json.dumps(
+            {"filename": self.filename, "embedding_model": EMBEDDING_MODEL}))
 
     def try_restore_from_disk(self):
         """On server restart, reload a previously persisted chroma_db if present."""
         if CHROMA_DIR.exists() and META_PATH.exists():
             try:
                 meta = json.loads(META_PATH.read_text())
+                # Vectors created by a different embedding model can't be queried
+                # with the current one, so discard stale databases (e.g. an old
+                # Mistral-built chroma_db) and let the user re-upload the PDF.
+                if meta.get("embedding_model") != EMBEDDING_MODEL:
+                    self.clear()
+                    return
                 self.vector_store = Chroma(
                     persist_directory=str(CHROMA_DIR),
                     embedding_function=embedding_model,
@@ -236,7 +265,15 @@ def chat(req: ChatRequest):
         final_prompt = prompt.invoke(
             {"context": context, "question": question})
         response = llm.invoke(final_prompt)
-        return ChatResponse(answer=response.content)  # type: ignore
+        # Gemini can return content as a plain string or as a list of content
+        # blocks (e.g. when thinking is enabled); normalise to text.
+        content = response.content  # type: ignore
+        if isinstance(content, list):
+            content = "".join(
+                block.get("text", "") if isinstance(block, dict) else str(block)
+                for block in content
+            )
+        return ChatResponse(answer=str(content))
     except Exception as e:
         raise HTTPException(status_code=500, detail=f"Failed to answer: {e}")
 
