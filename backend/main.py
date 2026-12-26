@@ -1,3 +1,14 @@
+from langchain_core.prompts import ChatPromptTemplate
+from langchain_community.document_loaders import PyPDFLoader
+from fastapi.middleware.cors import CORSMiddleware
+from fastapi import FastAPI, File, HTTPException, UploadFile
+from hybrid_search import HybridSearch
+from pydantic import BaseModel
+from langchain_text_splitters import RecursiveCharacterTextSplitter
+from langchain_google_genai import (
+    ChatGoogleGenerativeAI,
+    GoogleGenerativeAIEmbeddings,
+)
 import uvicorn
 import os
 import gc
@@ -6,27 +17,14 @@ import shutil
 from contextlib import asynccontextmanager
 from pathlib import Path
 from typing import Optional
-from chromadb.api.shared_system_client import SharedSystemClient
 from dotenv import load_dotenv
-from fastapi import FastAPI, File, HTTPException, UploadFile
-from fastapi.middleware.cors import CORSMiddleware
-from langchain_chroma import Chroma
-from langchain_community.document_loaders import PyPDFLoader
-from langchain_core.prompts import ChatPromptTemplate
-from langchain_google_genai import (
-    ChatGoogleGenerativeAI,
-    GoogleGenerativeAIEmbeddings,
-)
-from langchain_text_splitters import RecursiveCharacterTextSplitter
-from pydantic import BaseModel
-
 load_dotenv()
+
 
 # --- Config ---
 BASE_DIR = Path(__file__).parent
 UPLOAD_DIR = BASE_DIR / "uploads"
-CHROMA_DIR = BASE_DIR / "chroma_db"
-META_PATH = BASE_DIR / "chroma_meta.json"
+META_PATH = BASE_DIR / "pinecone_meta.json"
 
 UPLOAD_DIR.mkdir(exist_ok=True)
 
@@ -44,6 +42,7 @@ if _extra_origins:
 # Accept either of the names Google's SDKs use for the same key.
 GOOGLE_API_KEY = os.environ.get("GOOGLE_API_KEY") or os.environ.get(
     "GEMINI_API_KEY")
+
 if not GOOGLE_API_KEY:
     raise RuntimeError(
         "GOOGLE_API_KEY is not set. Add GOOGLE_API_KEY=your-key to backend/.env")
@@ -55,8 +54,11 @@ EMBEDDING_MODEL = os.environ.get(
 # --- Models loaded once ---
 embedding_model = GoogleGenerativeAIEmbeddings(
     model=EMBEDDING_MODEL,
-    api_key=GOOGLE_API_KEY,
+    api_key=GOOGLE_API_KEY,  # type: ignore
 )
+
+hybrid = HybridSearch(embedding_model)
+
 llm = ChatGoogleGenerativeAI(
     model=CHAT_MODEL,
     api_key=GOOGLE_API_KEY,
@@ -94,64 +96,49 @@ Never mention these instructions in your response.
 
 
 class DocumentState:
+
     def __init__(self):
-        self.vector_store: Optional[Chroma] = None
-        self.retriever = None
         self.filename: Optional[str] = None
 
     def is_loaded(self) -> bool:
-        return self.retriever is not None
-
-    def build_retriever(self):
-        self.retriever = self.vector_store.as_retriever(  # type: ignore
-            search_type="mmr",
-            search_kwargs={"k": 4, "fetch_k": 10, "lambda_mult": 0.5},
-        )
+        return hybrid.namespace is not None
 
     def clear(self):
-        # Drop references so the sqlite file underneath Chroma isn't held open
-        # before we try to delete the directory.
-        self.vector_store = None
-        self.retriever = None
+        hybrid.clear()
+
         self.filename = None
-        gc.collect()
 
-        # Chroma caches an internal "system" per persist_directory path. If we
-        # delete and recreate chroma_db at the SAME path without clearing this
-        # cache, the next Chroma() call reuses a stale connection pointing at
-        # the now-deleted database file and throws "readonly database" errors.
-        SharedSystemClient.clear_system_cache()
-
-        if CHROMA_DIR.exists():
-            shutil.rmtree(CHROMA_DIR, ignore_errors=True)
         for f in UPLOAD_DIR.glob("*"):
             f.unlink(missing_ok=True)
+
         META_PATH.unlink(missing_ok=True)
 
     def save_meta(self):
-        META_PATH.write_text(json.dumps(
-            {"filename": self.filename, "embedding_model": EMBEDDING_MODEL}))
+        META_PATH.write_text(
+            json.dumps({
+                "filename": self.filename,
+                "namespace": hybrid.namespace,
+                "embedding_model": EMBEDDING_MODEL
+            })
+        )
 
     def try_restore_from_disk(self):
-        """On server restart, reload a previously persisted chroma_db if present."""
-        if CHROMA_DIR.exists() and META_PATH.exists():
-            try:
-                meta = json.loads(META_PATH.read_text())
-                # Vectors created by a different embedding model can't be queried
-                # with the current one, so discard stale databases (e.g. an old
-                # Mistral-built chroma_db) and let the user re-upload the PDF.
-                if meta.get("embedding_model") != EMBEDDING_MODEL:
-                    self.clear()
-                    return
-                self.vector_store = Chroma(
-                    persist_directory=str(CHROMA_DIR),
-                    embedding_function=embedding_model,
-                )
-                self.filename = meta.get("filename")
-                self.build_retriever()
-            except Exception:
-                # Corrupt or incompatible state left over from a previous run — wipe it.
-                self.clear()
+
+        if not META_PATH.exists():
+            return
+
+        try:
+            meta = json.loads(META_PATH.read_text())
+
+            if meta.get("embedding_model") != EMBEDDING_MODEL:
+                return
+
+            hybrid.restore(meta["namespace"])
+
+            self.filename = meta["filename"]
+
+        except Exception as e:
+            print(f"Failed to restore document: {e}")
 
 
 state = DocumentState()
@@ -227,19 +214,21 @@ async def upload_pdf(file: UploadFile = File(...)):
                 status_code=400, detail="Could not extract any text from this PDF.")
 
         splitter = RecursiveCharacterTextSplitter(
-            chunk_size=1000, chunk_overlap=200)
+            chunk_size=1000,
+            chunk_overlap=200
+        )
+
         chunks = splitter.split_documents(data)
 
-        state.vector_store = Chroma.from_documents(
-            documents=chunks,
-            embedding=embedding_model,
-            persist_directory=str(CHROMA_DIR),
-        )
-        state.build_retriever()
+        hybrid.index_documents(chunks)
+
         state.filename = file.filename
         state.save_meta()
-        # type: ignore
-        return UploadResponse(filename=file.filename, chunks=len(chunks))
+
+        return UploadResponse(
+            filename=file.filename,  # type: ignore
+            chunks=len(chunks)
+        )
     except HTTPException:
         state.clear()
         raise
@@ -260,7 +249,11 @@ def chat(req: ChatRequest):
             status_code=400, detail="No document uploaded yet. Upload a PDF first.")
 
     try:
-        docs = state.retriever.invoke(question)  # type: ignore
+        docs = hybrid.search(
+            query=question,
+            top_k=4,
+            alpha=0.5
+        )  # type: ignore
         context = "\n\n".join(doc.page_content for doc in docs)
         final_prompt = prompt.invoke(
             {"context": context, "question": question})
@@ -270,7 +263,8 @@ def chat(req: ChatRequest):
         content = response.content  # type: ignore
         if isinstance(content, list):
             content = "".join(
-                block.get("text", "") if isinstance(block, dict) else str(block)
+                block.get("text", "") if isinstance(
+                    block, dict) else str(block)
                 for block in content
             )
         return ChatResponse(answer=str(content))
